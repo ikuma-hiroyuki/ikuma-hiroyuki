@@ -17,7 +17,7 @@ permissions:
 jobs:
   generate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Generate snake animation
         uses: Platane/snk@v3
@@ -30,16 +30,23 @@ jobs:
 
       # Vercel/Render の外部カードは GitHub の画像プロキシ(camo)のタイムアウトに
       # 引っかかり、コールドスタート時に壊れ画像になる。Actions 側で待って取得し、
-      # snake と同じ output ブランチから配信する。失敗時は push せず前回分を残す。
+      # snake と同じ output ブランチから配信する。取れないカードは前回分を使って更新を続ける。
       - name: Fetch stats cards
         run: |
           mkdir -p dist
           # snk(Docker/root)が作った dist に書き込めるよう所有者を揃える
           sudo chown -R "$(id -u):$(id -g)" dist
           fetch() {
-            curl -fsSL --retry 5 --retry-delay 15 --retry-all-errors --max-time 90 \
-              -o "dist/$1" "$2"
-            head -c 200 "dist/$1" | grep -q "<svg" || { echo "not svg: $1"; exit 1; }
+            if curl -fsSL --retry 5 --retry-delay 15 --retry-all-errors --retry-max-time 120 --max-time 90 \
+              -D headers.txt -o "dist/$1" "$2" \
+              && head -c 200 "dist/$1" | grep -q "<svg"; then
+              return
+            fi
+            echo "::warning::取得に失敗したので前回分を使います: $1 $2"
+            grep -iE '^(HTTP/|server:|retry-after:|x-vercel|x-ratelimit|x-render|rndr-id:)' headers.txt || true
+            # 前回分も取れなければ止める(push するとそのカードが output から消えるため)
+            curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors --max-time 30 \
+              -o "dist/$1" "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/output/$1"
           }
           U=ikuma-hiroyuki
           Q="theme=dracula&count_private=true"
